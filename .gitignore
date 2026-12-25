@@ -1,0 +1,24 @@
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+*.log
+*.tmp
+*.temp
+*.swp
+tmp/
+temp/
+
+# Keep the local source portrait. The application ships the optimised WebP.
+/frontend/src/assets/margaret.png
