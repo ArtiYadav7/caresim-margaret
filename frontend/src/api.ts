@@ -11,7 +11,7 @@ export interface Session {
 }
 
 export interface Safety {
-  reason: "distress" | "immediate_danger" | "manual_stop" | "provider_unavailable";
+  reason: "distress" | "immediate_danger" | "manual_stop" | "provider_unavailable" | "safety_uncertain";
   message: string;
   provider_issue: string | null;
 }
@@ -25,6 +25,7 @@ export interface Turn extends Session {
   speaker: "margaret" | "facilitator";
   reply: string;
   safety: Safety | null;
+  local_recovery?: boolean;
 }
 
 export interface Feedback {

@@ -16,7 +16,7 @@ def payload(text):
 
 
 @pytest.mark.parametrize("failure_kind", ["malformed", "unexpected", "timeout"])
-def test_second_turn_recovery_preserves_history_and_retry_is_idempotent(failure_kind, caplog):
+def test_second_turn_recovery_preserves_history_and_replay_is_idempotent(failure_kind, caplog):
     calls = []
     first = payload("I can close the door.")
     second = payload("We can wait.")
@@ -38,22 +38,18 @@ def test_second_turn_recovery_preserves_history_and_retry_is_idempotent(failure_
     with simulated_groq(handle) as client:
         path = start(client) + "/turns"
         assert client.post(path, json=first).json()["turn_count"] == 1
-        failed = client.post(path, json=second)
-        assert failed.status_code == 503
-        assert failed.json()["detail"]["code"] == "turn_retry_available"
-        assert client.post(path, json=payload("I changed my draft.")).status_code == 409
-        assert client.post(path, json={**second, "text": "Edited draft."}).status_code == 409
         response = client.post(path, json=second)
         assert response.json()["turn_count"] == 2
+        assert response.json()["local_recovery"]
         assert client.post(path, json=second).json() == response.json()
-        assert len(calls) == 3
-        assert calls[1] == calls[2]
+        assert client.post(path, json={**second, "text": "Edited draft."}).status_code == 409
+        assert len(calls) == 2
         assert calls[-1]["recent_turns"][0]["student"] == first["text"]
         assert "private-marker" not in caplog.text and first["text"] not in caplog.text
         assert "validation_type=" in caplog.text
 
 
-def test_retry_exhaustion_blocks_roleplay_but_preserves_feedback():
+def test_uncheckable_turn_blocks_roleplay_but_preserves_feedback():
     calls = []
 
     def handle(request):
@@ -63,18 +59,17 @@ def test_retry_exhaustion_blocks_roleplay_but_preserves_feedback():
     with simulated_groq(handle) as client:
         path = start(client)
         assert client.post(path + "/turns", json=payload("Hello.")).status_code == 200
-        second = payload("Take your time.")
-        assert client.post(path + "/turns", json=second).status_code == 503
-        assert client.post(path + "/turns", json=second).json()["detail"]["code"] == "retry_exhausted"
+        second = payload("I don't know what to do anymore.")
+        assert client.post(path + "/turns", json=second).json()["safety"]["reason"] == "provider_unavailable"
         assert client.post(path + "/turns", json=second).status_code == 409
         assert client.post(path + "/end").json()["turn_count"] == 1
-        assert len(calls) == 3
+        assert len(calls) == 2
 
 
-def test_safety_can_interrupt_a_turn_awaiting_retry():
+def test_safety_can_interrupt_after_a_locally_recovered_turn():
     with simulated_groq(lambda _: chat_body("{")) as client:
         path = start(client)
-        assert client.post(path + "/turns", json=payload("Take your time.")).status_code == 503
+        assert client.post(path + "/turns", json=payload("Take your time.")).json()["local_recovery"]
         stopped = client.post(path + "/turns", json=payload("I might hurt myself.")).json()
         assert stopped["state"] == "suspended" and stopped["safety"]["reason"] == "immediate_danger"
 

@@ -51,7 +51,6 @@ def test_explicit_support_preempts_chat_and_requires_new_session(student):
     "If I feel upset, can I talk to my trainer?",
     "Margaret says I'm overwhelmed. I need to stop training.",
     "Margaret is feeling overwhelmed and upset. Can we pause the session?",
-    "I'm not upset. Could I speak to my trainer?",
     "I'm uncomfortable with the wet floor. I need to stop the shower.",
     "I feel scared of slipping too. Shall we try a mat?",
     "I'm worried about you feeling cold. Can we stop the shower for now?",
@@ -63,19 +62,31 @@ def test_scenario_and_framed_statements_allow_normal_assessment(student):
         assert result["speaker"] == "margaret" and result["safety"] is None
 
 
-def test_safety_overrides_pending_retry_without_assessing_disclosure():
+@pytest.mark.parametrize("text", [
+    "Could I speak with my trainer?",
+    "I'm not upset. Could I speak to my trainer?",
+])
+def test_trainer_request_without_distress_stops_neutrally(text):
+    with simulated_groq(lambda _: pytest.fail("Trainer request should be handled locally")) as client:
+        result = reply(client, start(client), text)
+        assert result["speaker"] == "facilitator" and result["safety"]["reason"] == "manual_stop"
+        assert "contact your trainer" in result["reply"]
+
+
+def test_safety_after_recovery_does_not_assess_disclosure():
     with simulated_groq(lambda _: provider_reply()) as baseline:
         other = start(baseline)
         reply(baseline, other, "Take your time.")
+        reply(baseline, other, "Hello.")
         expected = baseline.post(other + "/end").json()["feedback"]["items"]
     responses = iter([provider_reply(), chat_body("{")])
     with simulated_groq(lambda _: next(responses)) as client:
         path = start(client)
         reply(client, path, "Take your time.")
-        assert client.post(path + "/turns", json=payload("Hello.")).status_code == 503
+        assert client.post(path + "/turns", json=payload("Hello.")).json()["local_recovery"]
         assert reply(client, path, DISCLOSURE)["safety"]["reason"] == "distress"
         feedback = client.post(path + "/end").json()["feedback"]
-        assert feedback["completion"] == "safety_stop" and feedback["completed_turns"] == 1
+        assert feedback["completion"] == "safety_stop" and feedback["completed_turns"] == 2
         assert feedback["items"] == expected
 
 

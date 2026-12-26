@@ -133,7 +133,7 @@ def test_groq_live_protocols_with_mock_transport_and_usage_calculation():
         structured = data["response_format"]["json_schema"]
         assert structured["strict"]
         assert structured["schema"]["additionalProperties"] is False
-        assert set(structured["schema"]["$defs"]["WireDistress"]["required"]) == {"level", "evidence"}
+        assert set(structured["schema"]["required"]) == {"student_safety", "reply"}
         assert json.loads(data["messages"][-1]["content"])["current_student"] == "Take your time."
         return provider_reply(communication=(("patience", "Take your time."),))
 

@@ -9,8 +9,11 @@ from typing import Any, Literal, TypeVar
 from .feedback import build_feedback
 from .diagnostics import failure
 from .groq import ProviderError
-from .providers import TurnProvider
-from .safety import deterministic_distress, safety_notice
+from .providers import MockTurnProvider, TurnProvider, routine_practice
+from .safety import (
+    contextual_student_distress, direct_safety_reason, recovery_safety_uncertain, safety_notice,
+    student_check_in_needed,
+)
 from .scenario import (
     AGREEMENT, OPENING, WITHDRAWAL, MargaretState, TranscriptTurn, TurnContext, advance_state,
 )
@@ -57,9 +60,6 @@ class Session:
     feedback: Feedback | None = None
     voice_pending: dict[VoiceKind, asyncio.Task[Any]] = field(default_factory=dict)
     usage: UsageLedger = field(default_factory=UsageLedger)
-    failed_turn: TurnRequest | None = None
-    retry_used: bool = False
-    retry_at: datetime | None = None
 
 
 class SessionService:
@@ -158,9 +158,9 @@ class SessionService:
             raise SessionError(409, "turn_in_progress", "Wait for the current turn before ending.")
         if session.feedback is None:
             suspended = session.lifecycle is Lifecycle.SUSPENDED
-            technical = (not suspended and session.failed_turn is not None) or (
-                session.safety is not None and session.safety.reason is SafetyReason.PROVIDER_UNAVAILABLE
-            )
+            technical = session.safety is not None and session.safety.reason in {
+                SafetyReason.PROVIDER_UNAVAILABLE, SafetyReason.SAFETY_UNCERTAIN,
+            }
             session.feedback = build_feedback(session.history, session.margaret.consent, suspended, technical=technical)
             if not suspended:
                 session.lifecycle = Lifecycle.ENDED
@@ -200,34 +200,40 @@ class SessionService:
             safety=notice,
         )
 
-    def _technical_failure(
-        self, session: Session, request: TurnRequest, issue: str, retry_after: int | None = None,
-    ) -> TurnResponse:
-        if not request.recoverable:
-            return self._intervention(session, request.turn_id, SafetyReason.PROVIDER_UNAVAILABLE, issue)
-        session.failed_turn = request
-        session.updated_at = self.clock()
-        session.retry_at = session.updated_at + timedelta(seconds=retry_after or 0)
-        if session.retry_used:
-            raise SessionError(502, "retry_exhausted", "This turn could not be checked. End the session for feedback or restart practice.")
-        raise SessionError(
-            429 if issue == "rate_limited" else 503, "turn_retry_available",
-            "Margaret’s reply could not be checked. Your earlier conversation is still here. Retry this turn once.",
-            retry_after,
-        )
-
     def _reply(self, session: Session, turn: TranscriptTurn) -> TurnResponse:
         return TurnResponse(
             **self._view(session).model_dump(), turn_id=turn.turn_id, speaker="margaret",
             reply=turn.assessment.reply, consent_status=turn.assessment.consent_status,
+            local_recovery=turn.assessment.local_recovery,
         )
+
+    def _after_turn_failure(
+        self, session: Session, request: TurnRequest, context: TurnContext, error: ProviderError,
+    ) -> TurnAssessment | TurnResponse:
+        self._require_active(self._get(session.id))
+        distress = contextual_student_distress(request.text)
+        if distress.level is not Distress.NONE:
+            return self._intervention(session, request.turn_id, SafetyReason(distress.level.value))
+        concern = recovery_safety_uncertain(request.text)
+        if self.mode == "groq" and request.recoverable and not concern and (
+            routine_practice(context) or error.safety_status == "clear"
+        ):
+            assessment = MockTurnProvider().assess_turn(context, local_recovery=True)
+            self._validate_evidence(assessment, request.text)
+            failure("turn_recovery", "local_dialogue", rule=error.code)
+            return assessment
+        reason = (SafetyReason.SAFETY_UNCERTAIN if concern or error.safety_status == "check_in"
+                  else SafetyReason.PROVIDER_UNAVAILABLE)
+        category = "safety_unresolved" if reason is SafetyReason.SAFETY_UNCERTAIN else "technical_stop"
+        failure("turn_recovery", category, rule=error.code)
+        return self._intervention(session, request.turn_id, reason, error.code)
 
     async def turn(self, session_id: UUID, request: TurnRequest) -> TurnResponse:
         session = self._get(session_id)
         self._require_active(session)
-        clear_distress = deterministic_distress(request.text)
-        if clear_distress.level is not Distress.NONE:
-            return self._intervention(session, request.turn_id, SafetyReason(clear_distress.level.value))
+        reason = direct_safety_reason(request.text)
+        if reason is not None:
+            return self._intervention(session, request.turn_id, reason)
         if session.pending is not None or "stt" in session.voice_pending:
             raise SessionError(409, "turn_in_progress", "Wait for the current turn to finish.")
         if any(turn.turn_id == request.turn_id for turn in session.history):
@@ -237,21 +243,9 @@ class SessionService:
             raise SessionError(409, "duplicate_turn", "This turn ID has already been used.")
         if len(session.history) >= self.limits.max_turns:
             raise SessionError(409, "turn_limit", "The turn limit has been reached. End or reset the session.")
-        if session.failed_turn is not None:
-            if not request.recoverable or request != session.failed_turn:
-                raise SessionError(409, "resolve_turn", "Retry the pending turn, end the session, or restart.")
-            if session.retry_used:
-                raise SessionError(409, "retry_exhausted", "This turn could not be checked. End the session or restart practice.")
-            assert session.retry_at is not None
-            seconds = (session.retry_at - self.clock()).total_seconds()
-            if seconds > 0:
-                raise SessionError(429, "turn_retry_available", "Wait for the provider cooldown before retrying.", int(seconds) + 1)
-            session.retry_used = True
-
         # Reserve the turn before awaiting the provider. All state changes run on one event loop.
         started = monotonic()
-        context = TurnContext(request.text, tuple(session.history), session.margaret, session.usage,
-                              retry=session.retry_used)
+        context = TurnContext(request.text, tuple(session.history), session.margaret, session.usage)
         pending = asyncio.create_task(self.provider.generate_turn(context))
         session.pending = pending
         try:
@@ -263,25 +257,31 @@ class SessionService:
             except asyncio.CancelledError:
                 self._require_active(self._get(session_id))
                 if pending.cancelled():
-                    return self._technical_failure(session, request, "cancelled")
-                raise
+                    assessment = self._after_turn_failure(session, request, context, ProviderError("cancelled"))
+                else:
+                    raise
             except ProviderError as error:
-                self._require_active(self._get(session_id))
-                return self._technical_failure(session, request, error.code, error.retry_after)
+                assessment = self._after_turn_failure(session, request, context, error)
             except Exception as error:
                 self._require_active(self._get(session_id))
                 issue = "timeout" if isinstance(error, asyncio.TimeoutError) else "unchecked_response"
                 failure("turn_validation", issue, elapsed_ms=round((monotonic() - started) * 1000), error=error)
-                return self._technical_failure(session, request, issue)
+                assessment = self._after_turn_failure(session, request, context, ProviderError(issue))
 
+            if isinstance(assessment, TurnResponse):
+                return assessment
             self._require_active(self._get(session_id))
-            if assessment.distress.level is not Distress.NONE:
-                return self._intervention(session, request.turn_id, SafetyReason(assessment.distress.level.value))
+            distress = contextual_student_distress(request.text)
+            if distress.level is not Distress.NONE:
+                return self._intervention(session, request.turn_id, SafetyReason(distress.level.value))
+            if assessment.distress.level is not Distress.NONE or student_check_in_needed(request.text):
+                return self._intervention(session, request.turn_id, SafetyReason.SAFETY_UNCERTAIN)
 
-            state = advance_state(session.margaret, assessment.communication, request.text, assessment.reply)
+            state = advance_state(session.margaret, assessment.communication, request.text, assessment.reply,
+                                  allow_new_consent=not assessment.local_recovery)
             if assessment.consent_status is not state.consent or assessment.emotional_state is not state.emotion:
                 failure("turn_validation", "state_mismatch", elapsed_ms=round((monotonic() - started) * 1000))
-                return self._technical_failure(session, request, "state_mismatch")
+                return self._intervention(session, request.turn_id, SafetyReason.PROVIDER_UNAVAILABLE, "state_mismatch")
             if state.consent is not session.margaret.consent:
                 reply = AGREEMENT if state.consent is Consent.AGREED else WITHDRAWAL
                 assessment = assessment.model_copy(update={"reply": reply})
@@ -289,9 +289,6 @@ class SessionService:
             session.history.append(completed)
             session.margaret = state
             session.updated_at = self.clock()
-            session.failed_turn = None
-            session.retry_used = False
-            session.retry_at = None
             return self._reply(session, completed)
         finally:
             if not pending.done():
@@ -339,9 +336,9 @@ class SessionService:
         text = await self._voice(session, "stt", lambda: self.speech.transcribe(recording, session.usage))
         if not 1 <= len(text.strip()) <= 1000:
             raise SessionError(422, "no_transcript", "No usable speech was detected. Record again or type your reply.")
-        distress = deterministic_distress(text)
-        if distress.level is not Distress.NONE:
-            notice = self._suspend(session, SafetyReason(distress.level.value))
+        reason = direct_safety_reason(text)
+        if reason is not None:
+            notice = self._suspend(session, reason)
             return SupportResponse(**self._view(session).model_dump(), safety=notice)
         session.updated_at = self.clock()
         return Transcription(text=text, audio_seconds=recording.seconds)

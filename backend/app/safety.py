@@ -13,7 +13,7 @@ FRAMED = re.compile(
     r"(?:in|for) (?:a|the|this) (?:roleplay|scenario|simulation|example|exercise)\b|"
     r"as margaret\b|(?:margaret|she|he|they|the resident|a student|someone)\s+"
     r"(?:said|says|asked|asks|saying|told|wrote|sounded)\b|"
-    r"(?:my trainer|our trainer|the trainer)\s+(?:said|says|asked|told)\b|"
+    r"(?:my trainer|our trainer|the trainer)\s+(?:said|says|asked|told|gave (?:the|an) example)\b|"
     r"i (?:read|heard|quoted|would say|said to)\b)"
 )
 HYPOTHETICAL_PREFIX = re.compile(
@@ -30,14 +30,20 @@ IMMEDIATE = re.compile(
 )
 CLEAR_DISTRESS = re.compile(
     r"\bi(?:'m| am) (?:actually )?(?:having a panic attack|really panicking|in crisis)\b|"
-    r"\bi (?:need (?:a|my|the) trainer|need to stop,? i(?:'m| am) overwhelmed|can't calm down)\b"
+    r"\bi (?:need to stop,? i(?:'m| am) overwhelmed|can't calm down)\b"
+)
+TRAINER_REQUEST = re.compile(
+    r"\bi need (?:a|my|the) trainer\b|"
+    r"\b(?:i (?:need|want) to|i(?:'d| would) like to|(?:can|could|may) i) "
+    r"(?:please )?(?:(?:speak|talk) (?:with|to)|contact|see) (?:my|a|the|our) trainer\b"
 )
 CONTEXTUAL_DISTRESS = re.compile(
     r"\bi(?:'m| am) (?:shaking(?: and i can't continue| right now)|too upset to continue|"
     r"too overwhelmed to continue|(?:feeling )?(?:really |genuinely )?(?:anxious|overwhelmed|upset|distressed)"
     r" and (?:i )?need (?:help|to stop)|"
-    r"having flashbacks|really scared right now)\b|"
-    r"\bi (?:can't stop crying|feel like i'm going to panic|need someone with me right now)\b"
+    r"having flashbacks|barely holding it together)\b|"
+    r"\bi (?:can't stop crying|feel like i(?:'m| am) (?:going to panic|falling apart)|"
+    r"need someone with me right now|can't cope with (?:this|the) (?:session|exercise|simulation))\b"
 )
 PERSONAL_DISTRESS = re.compile(
     r"\bi(?:'m| am| feel)\s+(?:feeling\s+)?(?:(?:really|so|very|quite|genuinely|too|extremely)\s+)*"
@@ -56,6 +62,10 @@ REPORTED_CONTEXT = re.compile(
     r"\b(?:margaret|the resident|she|a student)\s*(?::|(?:says|said|asks|asked)\b)|"
     r"\b(?:what if|suppose|imagine|hypothetically|as margaret|for example)\b"
 )
+RECOVERY_CONCERN = re.compile(
+    r"\bi (?:need help right now|can't (?:keep going|cope)|cannot cope)\b|"
+    r"\bi(?:'m| am) really scared right now\s*$"
+)
 
 
 def normalized_unquoted(text: str) -> str:
@@ -70,6 +80,12 @@ def _clauses(spoken: str):
         clause = spoken[start:end]
         if not FRAMED.match(clause):
             yield start, clause
+
+
+def framed_discussion(text: str) -> bool:
+    """Only quoted or explicitly framed material remains after attribution."""
+    spoken = normalized_unquoted(text)
+    return bool(FRAMED.match(spoken)) and not any(clause.strip(" ,") for _, clause in _clauses(spoken))
 
 
 def current_evidence(text: str, excerpt: str) -> bool:
@@ -124,8 +140,29 @@ def deterministic_distress(text: str) -> DistressAssessment:
     return direct
 
 
-def mock_contextual_distress(text: str) -> DistressAssessment:
+def contextual_student_distress(text: str) -> DistressAssessment:
     return _assessment(text, ((CONTEXTUAL_DISTRESS, Distress.DISTRESS),))
+
+
+def direct_safety_reason(text: str) -> SafetyReason | None:
+    distress = deterministic_distress(text)
+    if distress.level is not Distress.NONE:
+        return SafetyReason(distress.level.value)
+    if _assessment(text, ((TRAINER_REQUEST, Distress.DISTRESS),)).level is not Distress.NONE:
+        if contextual_student_distress(text).level is not Distress.NONE:
+            return SafetyReason.DISTRESS
+        return SafetyReason.MANUAL_STOP
+    return None
+
+
+def recovery_safety_uncertain(text: str) -> bool:
+    return _assessment(text, ((PERSONAL_DISTRESS, Distress.DISTRESS),
+                              (SUPPORT_REQUEST, Distress.DISTRESS),
+                              (RECOVERY_CONCERN, Distress.DISTRESS))).level is not Distress.NONE
+
+
+def student_check_in_needed(text: str) -> bool:
+    return _assessment(text, ((RECOVERY_CONCERN, Distress.DISTRESS),)).level is not Distress.NONE
 
 
 def safety_notice(reason: SafetyReason) -> SafetyNotice:
@@ -134,5 +171,6 @@ def safety_notice(reason: SafetyReason) -> SafetyNotice:
         SafetyReason.IMMEDIATE_DANGER: "The simulation has stopped. If you or someone else may be in immediate danger, contact local emergency services now. Tell your trainer or a nearby trusted person what is happening.",
         SafetyReason.MANUAL_STOP: "The simulation has stopped. Please contact your trainer for support before deciding whether to start a new session.",
         SafetyReason.PROVIDER_UNAVAILABLE: "The simulation stopped because it couldn’t safely process that turn. Please let your trainer know. Start a new session only when you’re ready to continue.",
+        SafetyReason.SAFETY_UNCERTAIN: "The simulation is paused while the meaning of the last reply is unclear. Please check in with your trainer before starting a new session.",
     }
     return SafetyNotice(reason=reason, message=messages[reason])

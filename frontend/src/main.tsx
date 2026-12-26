@@ -11,8 +11,8 @@ import { canRecord, microphoneError, record, type Capture } from "./recording";
 import "./styles.css";
 
 type Phase = "idle" | "starting" | "requesting_mic" | "listening" | "transcribing" | "thinking" | "ending" | "stopping";
-type Message = { id: string; speaker: "Student" | "Margaret" | "Facilitator"; text: string; turnId?: string | null };
-type RetryTurn = { id: string; input: string; after: number; exhausted: boolean };
+type Message = { id: string; speaker: "Student" | "Margaret" | "Facilitator"; text: string; turnId?: string | null; localRecovery?: boolean };
+type RetryTurn = { id: string; input: string };
 const phaseLabel: Record<Phase, string> = {
   idle: "", starting: "Starting session…", requesting_mic: "Waiting for microphone permission…",
   listening: "Listening…", transcribing: "Transcribing…", thinking: "Margaret is thinking…",
@@ -199,7 +199,7 @@ function App() {
     setTranscript(previous => [
       ...previous,
       { id: turnId + "-student", speaker: "Student", text: input },
-      { id: turnId, speaker: "Margaret", text: result.reply, turnId },
+      { id: turnId, speaker: "Margaret", text: result.reply, turnId, localRecovery: result.local_recovery },
     ]);
     if (!playbackMuted.current) void playback.play(result, { turnId, text: result.reply });
   }
@@ -208,11 +208,11 @@ function App() {
     event.preventDefault();
     const input = text.trim();
     if (!input || retry) return;
-    await submitTurn({ id: crypto.randomUUID(), input, after: 0, exhausted: false });
+    await submitTurn({ id: crypto.randomUUID(), input });
   }
 
   async function submitTurn(turn: RetryTurn) {
-    if (!session || !activeSession || phase !== "idle" || pending.current || paused || turn.exhausted || turn.after > Date.now()) return;
+    if (!session || !activeSession || phase !== "idle" || pending.current || paused) return;
     playback.stop();
     const controller = begin("thinking");
     await runTurn(session, turn, controller);
@@ -224,9 +224,8 @@ function App() {
     } catch (error) {
       if (!controller.signal.aborted) {
         const code = error instanceof ApiError ? error.code : undefined;
-        if (!(error instanceof ApiError) || ["turn_retry_available", "retry_exhausted", "turn_in_progress"].includes(code ?? "")) {
-          setRetry({ ...turn, exhausted: code === "retry_exhausted",
-            after: Date.now() + (error instanceof ApiError ? error.retryAfter * 1000 : 0) });
+        if (!(error instanceof ApiError) || code === "turn_in_progress" || (error.status >= 500 && !code)) {
+          setRetry(turn);
         }
         setProblem(errorText(error, "The connection was interrupted. Retry the same turn to avoid sending it twice."));
       }
@@ -258,7 +257,7 @@ function App() {
           } else {
             voiceCancelable.current = false;
             setLastRecording(input);
-            await runTurn(current, { id: crypto.randomUUID(), input, after: 0, exhausted: false }, controller);
+            await runTurn(current, { id: crypto.randomUUID(), input }, controller);
           }
         }
       }
@@ -519,15 +518,14 @@ function App() {
                 </button>}
               </div>
               <p className="whitespace-pre-wrap break-words">{message.text}</p>
+              {message.localRecovery && <p className="mt-1 text-xs">Local practice reply used after the dialogue service failed.</p>}
             </li>)}
           </ol>}
 
           {problem && <div className="technical-panel">
             <p role="alert"><strong>Needs attention</strong><br />{problem}</p>
-            {retry && !retry.exhausted && <button type="button" disabled={locked || paused || now < retry.after}
-              onClick={() => void submitTurn(retry)}>
-              {now < retry.after ? "Retry available in " + Math.ceil((retry.after - now) / 1000) + "s" : "Retry reply"}
-            </button>}
+            {retry && <button type="button" disabled={locked || paused}
+              onClick={() => void submitTurn(retry)}>Retry reply</button>}
           </div>}
           {activeSession && <div className="voice-controls space-y-3">
             <div className="flex flex-wrap gap-2">

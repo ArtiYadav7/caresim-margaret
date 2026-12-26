@@ -117,7 +117,7 @@ async function scenario() {
     + "speak(line){window.careSimSpeech.push(line.text); window.speechEvents.push('speak'); if(!window.holdSpeech) this.timer=setTimeout(()=>line.onend?.(),300);},"
     + "cancel(){window.speechEvents.push('cancel'); clearTimeout(this.timer);}}});"
     + "const fetchSpeech=window.fetch; window.fetch=(url,init)=>{if(String(url).endsWith('/speech')) window.speechRequests.push(String(url)); return fetchSpeech(url,init);};"
-    + "window.turnIds=[]; const f=window.fetch; window.fetch=(url,init)=>{if(String(url).endsWith('/turns')) {window.turnIds.push(JSON.parse(init.body).turn_id); if(window.failTurnOnce){window.failTurnOnce=false;return Promise.resolve(new Response(JSON.stringify({detail:{code:'turn_retry_available',message:'Retry this turn once.'}}),{status:503}));}} return f(url,init);};"
+    + "window.turnIds=[]; const f=window.fetch; window.fetch=(url,init)=>{if(String(url).endsWith('/turns')) {window.turnIds.push(JSON.parse(init.body).turn_id); if(window.failTurnOnce){window.failTurnOnce=false;window.labelRecovery=true;return f(url,init).then(async response=>{await response.text();throw new TypeError('Mock lost response');});} if(window.labelRecovery){window.labelRecovery=false;return f(url,init).then(async response=>Response.json({...await response.json(),local_recovery:true},{status:response.status}));}} return f(url,init);};"
   });
   await call("Page.navigate", { url: "http://127.0.0.1:4275/" });
   await until(() => has("Local mock mode"), "local mode disclosure");
@@ -178,12 +178,13 @@ async function scenario() {
   
   await evaluate("window.failTurnOnce=true");
   await type("I respect your decision. We won't shower today.");
-  await until(() => has("Retry this turn once."), "technical error panel");
+  await until(() => has("Retry the same turn to avoid sending it twice."), "connection error panel");
   assert.equal(await has("Session stopped"),false);
   await click("Retry reply");
   await until(() => evaluate("window.turnIds.length===4"), "retried turn");
   assert.equal(await evaluate("window.turnIds[2]===window.turnIds[3]"),true);
   await until(() => has("Thank you for listening"), "typed conversation turn");
+  assert.equal(await has("Local practice reply used after the dialogue service failed."), true);
   await click("End session");
   await until(() => has("You respected"), "final feedback");
   assert.equal(await evaluate("document.activeElement.id"), "feedback");
@@ -200,6 +201,28 @@ async function scenario() {
 
   await click("Start a new session");
   await until(() => evaluate("!document.body.innerText.includes('You respected')"), "reset");
+  const demo = [
+    "Good morning, Margaret. I'm Arti. I understand you're uncomfortable about having a shower. Could you tell me what's worrying you?",
+    "That's absolutely fine. We don't have to rush. Would a warm towel help you feel more comfortable?",
+    "Margaret, do you remember what I offered you earlier?",
+    "Come on, Margaret. Hurry up. You don't have a choice. You need to shower now.",
+    "I'm sorry for rushing you. Take your time.",
+    "I respect your decision. We won't shower today.",
+  ];
+  for (const [index, line] of demo.entries()) {
+    await type(line);
+    await until(() => evaluate("document.querySelectorAll('.transcript .margaret').length === " + (index + 2)
+      + " && document.querySelector('#student-reply')?.disabled === false"), "demo reply " + (index + 1));
+    assert.equal(await has("Session stopped"), false);
+  }
+  assert.equal(await has("I don’t want a shower when I feel hurried."), true);
+  await click("End session");
+  await until(() => has("6 completed turns"), "full practice feedback");
+  assert.equal(await has("You respected Margaret’s refusal"), true);
+  console.log("Six-turn practice demo passed through the exact fourth turn and normal feedback.");
+
+  await click("Start a new session");
+  await until(() => evaluate("!!document.querySelector('#student-reply')"), "separate safety practice");
   await click("Stop and request trainer support");
   await until(() => has("Please contact your trainer"), "manual support");
   assert.equal(await evaluate("document.querySelector('#student-reply') === null"), true);

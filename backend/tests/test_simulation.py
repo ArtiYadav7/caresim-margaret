@@ -89,8 +89,8 @@ def test_remembers_specific_offers_and_has_occasional_gentle_forgetfulness(clien
     turn(client, path, MAT)
     turn(client, path, WARMTH)
     turn(client, path, "Take your time.")
-    assert "remember you mentioned a mat" in turn(client, path, "How are you feeling?")["reply"]
-    assert "Was it a mat you mentioned earlier?" in turn(client, path, "We can wait.")["reply"]
+    assert "remember" not in turn(client, path, "How are you feeling?")["reply"]
+    assert "Was it a mat you mentioned earlier?" in turn(client, path, "What did I say about the mat?")["reply"]
     assert turn(client, path, INVITATION)["consent_status"] == "refused"
     turn(client, path, PRIVACY)
     assert turn(client, path, INVITATION)["consent_status"] == "agreed"

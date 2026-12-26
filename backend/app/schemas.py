@@ -92,6 +92,7 @@ class TurnAssessment(Schema):
     communication: Communication
     consent_status: Consent
     distress: DistressAssessment
+    local_recovery: bool = False
 
 
 class TurnRequest(Schema):
@@ -120,6 +121,7 @@ class SafetyReason(str, Enum):
     IMMEDIATE_DANGER = "immediate_danger"
     MANUAL_STOP = "manual_stop"
     PROVIDER_UNAVAILABLE = "provider_unavailable"
+    SAFETY_UNCERTAIN = "safety_uncertain"
 
 
 class SafetyNotice(Schema):
@@ -134,6 +136,7 @@ class TurnResponse(SessionView):
     reply: SpokenText
     consent_status: Consent
     safety: SafetyNotice | None = None
+    local_recovery: bool = False
 
 
 class SupportResponse(SessionView):

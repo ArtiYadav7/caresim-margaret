@@ -53,7 +53,7 @@ def test_distress_evidence_remains_a_strict_recovery_boundary():
 
     with simulated_groq(handle) as client:
         session = start(client)
-        assert client.post(session + "/turns", json=payload("Take your time.")).json()["detail"]["code"] == "turn_retry_available"
+        assert client.post(session + "/turns", json=payload("Take your time.")).json()["local_recovery"]
         stopped = client.post(session + "/turns", json=payload("I might hurt myself.")).json()
         assert stopped["state"] == "suspended" and stopped["safety"]["reason"] == "immediate_danger"
 
@@ -163,7 +163,8 @@ def test_technical_end_reports_only_completed_turns():
     with simulated_groq(handle) as client:
         session = start(client)
         assert client.post(session + "/turns", json=payload("Hello.")).status_code == 200
-        assert client.post(session + "/turns", json=payload("Take your time.")).status_code == 503
+        stopped = client.post(session + "/turns", json=payload("I don't know what to do anymore.")).json()
+        assert stopped["safety"]["reason"] == "provider_unavailable"
         result = client.post(session + "/end").json()["feedback"]
         assert result["completion"] == "technical_interruption"
         assert result["completed_turns"] == 1

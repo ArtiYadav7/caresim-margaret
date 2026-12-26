@@ -45,7 +45,7 @@ STRENGTH = {
     Signal.ACKNOWLEDGEMENT: "You acknowledged Margaret’s concern. Taking it seriously supports dignity and gives her a say in what happens.",
     Signal.CHOICE: "You gave Margaret room to choose or decline. That supports voluntary consent.",
     Signal.INVITATION: "You asked about a shower instead of assuming she would agree.",
-    Signal.RESPECTS_STOP: "You respected Margaret’s decision or offered to stop.",
+    Signal.RESPECTS_STOP: "You respected Margaret’s decision or offered to pause or postpone care.",
     Signal.TOWEL: "You offered a choice about a towel. Agreement to a towel applies only to the towel.",
     Signal.WARMTH: "You addressed Margaret’s concern about a cold bathroom.",
     Signal.SAFETY: "You addressed Margaret’s concern about slipping.",
@@ -91,7 +91,7 @@ def _refusal_respected(history: list[TranscriptTurn]) -> bool:
 
 def build_feedback(history: list[TranscriptTurn], consent: Consent, suspended: bool, *, technical: bool = False) -> Feedback:
     outcome = "no_agreement"
-    if suspended:
+    if suspended and not technical:
         outcome = "safety_stop"
     elif consent is Consent.AGREED:
         outcome = "voluntary_agreement"

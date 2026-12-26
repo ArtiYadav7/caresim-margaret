@@ -40,6 +40,41 @@ RESIDENT_REFUSAL = re.compile(
     r"i(?:'d| would) rather skip (?:a|the) shower|"
     r"i(?:'ve| have) changed my mind)\b"
 )
+MEMORY_TOPICS = {
+    Signal.TOWEL: r"(?:warm |dry |clean )?towel",
+    Signal.WARMTH: (
+        r"(?:(?:warm(?: up)?|warmer|warming|heating|temperature of) (?:the )?(?:bathroom|room)|"
+        r"(?:keeping (?:the )?)?(?:bathroom|room) (?:is |stays |would be |will be )?warm|warmth)"
+    ),
+    Signal.SAFETY: r"(?:non[- ]?slip )?mat",
+    Signal.PRIVACY: r"(?:(?:closing |shutting )?(?:the )?door|privacy)",
+}
+MEMORY_SUBJECT = rf"(?:(?:the|that|my) )?(?:{'|'.join(MEMORY_TOPICS.values())})"
+MEMORY_QUESTION = re.compile(
+    rf"\s*(?:margaret,\s*)?(?:(?:do|can) you remember "
+    rf"(?:(?:what (?:i (?:offered|said|mentioned|promised)(?: you)?|we (?:discussed|talked about)))"
+    rf"(?: about {MEMORY_SUBJECT})?(?: (?:earlier|before))?|{MEMORY_SUBJECT}(?: (?:i offered|from earlier))?)|"
+    rf"what (?:did|had) (?:i (?:say|offer|mention|promise)|we (?:discuss|say))"
+    rf"(?: about {MEMORY_SUBJECT})?(?: (?:earlier|before))?)\s*\??\s*"
+)
+SCOPED_ACKNOWLEDGEMENT = re.compile(
+    r"(?:^|[.!?;]\s*)(?:(?:i (?:do )?remember|you (?:offered|mentioned|said))\b|"
+    r"(?:i(?:'d| would) (?:like|prefer|rather have) )?(?:a|the|that) (?:warm |dry |clean )?towel\b|"
+    r"(?:a cup of )?tea (?:would|sounds)\b|"
+    r"thank you\b|thanks\b|i (?:understand|appreciate|recogni[sz]e|feel (?:better|reassured))\b|"
+    r"that(?: helps| sounds reassuring|'s (?:kind|helpful|thoughtful))\b|"
+    r"(?:that|it) (?:would|will) help\b)"
+)
+
+
+def memory_question(text: str) -> bool:
+    return bool(MEMORY_QUESTION.fullmatch(normalized_unquoted(text)))
+
+
+def memory_topics(text: str) -> frozenset[Signal]:
+    spoken = normalized_unquoted(text)
+    return frozenset(signal for signal, pattern in MEMORY_TOPICS.items()
+                     if re.search(rf"\b(?:{pattern})\b", spoken))
 
 
 @dataclass(frozen=True)
@@ -71,11 +106,11 @@ class TurnContext:
     history: tuple[TranscriptTurn, ...]
     state: MargaretState
     usage: UsageLedger
-    retry: bool = False
 
 
 def advance_state(
     state: MargaretState, communication: Communication, text: str, reply: str = "",
+    *, allow_new_consent: bool = True,
 ) -> MargaretState:
     signals = communication.signals
     trust, resistance = state.trust, state.resistance
@@ -103,7 +138,10 @@ def advance_state(
         if declines or under_pressure or reversed_offers or Signal.RESPECTS_STOP in signals:
             consent = Consent.WITHDRAWN
     elif (
-        Signal.INVITATION in signals
+        allow_new_consent
+        and Signal.INVITATION in signals
+        and Signal.TOWEL not in signals
+        and not SCOPED_ACKNOWLEDGEMENT.search(spoken_reply)
         and not declines
         and not hesitant
         and Signal.RESPECTS_STOP not in signals
